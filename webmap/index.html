@@ -33,9 +33,8 @@
   #timeLabel { font-size: 12px; color: #333; text-align: center; }
 
   /* ---------- note markers ---------- */
-  .note-icon { font-size: 22px; line-height: 22px; text-align: center;
-               text-shadow: 0 0 3px #fff, 0 1px 2px rgba(0,0,0,0.6); }
-  .note-icon.star { color: #f4b400; font-size: 26px; line-height: 26px; }
+  .note-dot { width: 12px; height: 12px; margin: 10px; border-radius: 50%; background: #fff; border: 3px solid #233c6e; box-shadow: 0 0 0 1.5px #fff; }
+  .note-dot.star { background: #f4b400; }
   .note-popup .sr { font-style: italic; }
   .note-popup .en { margin-top: 4px; }
   .note-popup .nt { margin-top: 5px; color: #666; font-size: 11px; }
@@ -74,7 +73,7 @@
   <details class="about"><summary>About the data</summary>
     <p>Lufft MARWIS road-weather sensor + phone GPS, driven through north-east Belgrade
        during a rain event on <span id="mDate"></span>. Times shown are local
-       (UTC<span id="mTz"></span>).</p>
+       (UTC<span id="mTz"></span>). <span id="mPts"></span> points have a position and are on the map.</p>
     <p><b>Sensor saturation caveats</b></p>
     <ul>
       <li><b>Water film height clips at 6000&nbsp;&micro;m.</b> The MARWIS optical sensor
@@ -84,7 +83,7 @@
       <li><b>Friction is bounded to 0.55&ndash;0.82.</b> Readings at the 0.55 floor are
           censored: real friction may be lower (e.g. in standing water).</li>
       <li>Points affected by either limit are flagged <b>saturated</b> and drawn with a
-          purple ring on the map.</li>
+          purple ring when you zoom in.</li>
       <li>Points without GPS coverage (or with low-confidence forward-filled positions) are
           flagged <b>gap</b> and are not drawn (or drawn with reduced confidence).</li>
     </ul>
@@ -129,9 +128,10 @@
   }
 
   /* ---------- header ---------- */
-  frame.summary("<b>" + (META.date || "") + "</b> · <b>" + (META.distance_km != null ? META.distance_km.toFixed(1) : "?") +
-    " km</b> driven · <b>" + (META.georeferenced != null ? META.georeferenced : "?") + "</b> of " +
-    (META.total_points != null ? META.total_points : C.points.length) + " points on the map");
+  var day = new Date(META.date + "T12:00:00Z");
+  frame.summary("<b>" + (META.distance_km != null ? META.distance_km.toFixed(1) : "?") + " km</b> driven on <b>" +
+    (isNaN(day) ? META.date || "" : day.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })) + "</b>");
+  document.getElementById("mPts").textContent = META.georeferenced + " of " + META.total_points;
   document.getElementById("mDate").textContent = META.date || "";
   document.getElementById("mTz").textContent = tzStr;
 
@@ -171,28 +171,28 @@
 
   var CHANNELS = {
     wfh: {
-      label: "Water film height (log, 0–6000 µm)",
+      label: "Water film height",
       color: function (p) {
         var v = Math.max(0, Math.min(6000, p[CI.wfh]));
         return lerpRamp(RAMP_WFH, Math.log10(1 + v) / LOG_MAX);
       },
-      legend: { type: "bar", ramp: RAMP_WFH, lo: "0 µm", hi: "6000 µm (log)" }
+      legend: { type: "bar", ramp: RAMP_WFH, lo: "0 µm", hi: "6000 µm, log scale" }
     },
     fric: {
-      label: "Friction (0.55–0.82, red = slippery)",
+      label: "Friction",
       color: function (p) {
         var u = (p[CI.fric] - 0.55) / (0.82 - 0.55);
         return lerpRamp(RAMP_FRIC, Math.max(0, Math.min(1, u)));
       },
-      legend: { type: "bar", ramp: RAMP_FRIC, lo: "0.55 (slippery)", hi: "0.82 (grippy)" }
+      legend: { type: "bar", ramp: RAMP_FRIC, lo: "0.55 slippery", hi: "0.82 grippy" }
     },
     cond: {
-      label: "Road condition (dry / damp / wet)",
+      label: "Road condition",
       color: function (p) { return COND_COLORS[p[CI.cond]] || "#999"; },
       legend: { type: "cat", items: [[COND_COLORS[0], "dry"], [COND_COLORS[1], "damp"], [COND_COLORS[2], "wet"]] }
     },
     rst: {
-      label: "Road surface temp (°C)",
+      label: "Road surface temperature",
       color: function (p) {
         var u = (p[CI.rst] - rstMin) / (rstMax - rstMin);
         return lerpRamp(RAMP_RST, Math.max(0, Math.min(1, u)));
@@ -203,7 +203,9 @@
   var currentChannel = "wfh";
 
   /* ---------- track markers (shared canvas renderer) ---------- */
-  var canvasRenderer = L.canvas({ padding: 0.4 });
+  map.createPane("edge").style.zIndex = 390;   /* under the points */
+  var edgeRenderer = L.canvas({ padding: 0.4, pane: "edge" });
+  var canvasRenderer = L.canvas({ padding: 0.4, tolerance: 7 });   /* the points are small, so a near tap counts */
   var trackLayer = L.layerGroup().addTo(map);
   var entries = [];   /* {p: row, m: circleMarker, shown: bool} */
   var bounds = [];
@@ -232,30 +234,32 @@
       "</table></div>";
   }
 
+  function radius() { var z = map.getZoom() || 12; return z < 14 ? 3 : z < 16 ? 4 : 5.5; }
+  function close() { return map.getZoom() >= 15; }   /* near enough to tell single points apart */
+
   C.points.forEach(function (p) {
     var lat = p[CI.lat], lon = p[CI.lon];
     if (lat == null || lon == null) return;   /* not georeferenceable */
     bounds.push([lat, lon]);
     var m = L.circleMarker([lat, lon], {
-      renderer: canvasRenderer, radius: 4.5,
-      weight: 1, opacity: 0.9, fillOpacity: 0.85,
-      color: "#333", fillColor: "#999"
+      renderer: canvasRenderer, radius: radius(), stroke: false, fillOpacity: 1, fillColor: "#999"
+    });
+    var edge = L.circleMarker([lat, lon], {
+      renderer: edgeRenderer, pane: "edge", interactive: false, radius: radius() + 1.2, stroke: false, fillOpacity: 1, fillColor: "#5d6b80"
     });
     (function (pp) {
       m.on("click", function (e) {
         L.popup({ maxWidth: 300 }).setLatLng(e.latlng).setContent(popupHtml(pp)).openOn(map);
       });
     })(p);
-    entries.push({ p: p, m: m, shown: false });
+    entries.push({ p: p, m: m, edge: edge, shown: false });
   });
 
   function styleMarker(en) {
     var fill = CHANNELS[currentChannel].color(en.p);
-    if (en.p[CI.sat]) {
-      en.m.setStyle({ fillColor: fill, color: SAT_COLOR, weight: 2.5, opacity: 1 });
-    } else {
-      en.m.setStyle({ fillColor: fill, color: "rgba(30,30,30,0.45)", weight: 1, opacity: 0.9 });
-    }
+    var ring = en.p[CI.sat] && close();
+    en.m.setStyle({ radius: radius(), fillColor: fill, stroke: !!ring, color: SAT_COLOR, weight: 2.5, opacity: 1 });
+    en.edge.setRadius(radius() + 1.2);
   }
 
   /* ---------- notes ---------- */
@@ -265,10 +269,10 @@
     bounds.push([n.lat, n.lon]);
     var icon = L.divIcon({
       className: "",
-      html: n.star ? "<div class='note-icon star'>★</div>" : "<div class='note-icon'>📍</div>",
-      iconSize: [26, 26], iconAnchor: [13, 13]
+      html: "<div class='note-dot" + (n.star ? " star" : "") + "'></div>",
+      iconSize: [32, 32], iconAnchor: [16, 16]
     });
-    L.marker([n.lat, n.lon], { icon: icon, zIndexOffset: 500 })
+    L.marker([n.lat, n.lon], { icon: icon, title: "Field note", zIndexOffset: 500 })
       .bindPopup("<div class='note-popup'>" +
                  "<div class='sr'>„" + n.sr + "”</div>" +
                  "<div class='en'>" + n.en + "</div>" +
@@ -308,8 +312,9 @@
         return "<span class='k'><span class='dot' style='background:" + it[0] + "'></span>" + it[1] + "</span>";
       }).join("") + "</div>";
     }
-    frame.legend(html + "<div class='keys'><span class='k'><span class='dot' style='background:#ddd;border:3px solid " +
-      SAT_COLOR + "'></span>saturated (≥ 6000 µm or µ ≤ 0.55)</span></div>");
+    if (close()) html += "<div class='keys'><span class='k'><span class='dot' style='background:#ddd;border:3px solid " +
+      SAT_COLOR + "'></span>saturated: sensor at its limit</span></div>";
+    frame.legend(html);
   }
   renderLegend();
 
@@ -386,11 +391,16 @@
     entries.forEach(function (en) {
       var p = en.p;
       var pass = sessOn[p[CI.sess]] !== false && p[CI.t] >= lo && p[CI.t] <= hi + 0.999;
-      if (pass && !en.shown) { styleMarker(en); trackLayer.addLayer(en.m); en.shown = true; }
-      else if (!pass && en.shown) { trackLayer.removeLayer(en.m); en.shown = false; }
+      if (pass && !en.shown) { styleMarker(en); trackLayer.addLayer(en.edge); trackLayer.addLayer(en.m); en.shown = true; }
+      else if (!pass && en.shown) { trackLayer.removeLayer(en.edge); trackLayer.removeLayer(en.m); en.shown = false; }
       else if (pass && en.shown) { /* keep */ }
     });
   }
+
+  map.on("zoomend", function () {
+    entries.forEach(function (en) { if (en.shown) styleMarker(en); });
+    renderLegend();
+  });
 
   /* initial draw */
   updateTimeUI();
