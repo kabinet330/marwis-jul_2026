@@ -2,13 +2,13 @@
 
 Mobile road-weather measurement campaign in NE Belgrade (Pančevo bridge area, Zrenjaninski put through Kotež/Borča/Ovča) during a summer rain event. A Lufft MARWIS sensor logged road-surface condition at 1 Hz while a phone (phyphox) recorded GPS; the two streams were merged by time after verifying clock agreement (offset 0 ± 2 s).
 
-**Interactive map: [webmap/](webmap/)** — pannable OSM map with the measurement track colored by water film height, friction, road condition, or surface temperature; field notes are shown as markers (⭐ = the two >1000 µm inflections caught at speed).
+**Interactive map: [webmap/](webmap/)** — pannable map with the measurement track colored by water film height, friction, road condition, or surface temperature; field notes are shown as markers (⭐ = the two >1000 µm inflections caught at speed).
 
 ## Contents
 
 | Path | Description |
 |---|---|
-| `webmap/` | Self-contained Leaflet viewer (`index.html` + `data.js`), no build step |
+| `webmap/` | Leaflet viewer (`index.html` + `data.js`), no build step. Live at https://roadlab.rs/marwis/. Top bar, panel, backgrounds and Leaflet come from the shared frame at `roadlab.rs/maps/` (repo nprikolic/roadlab-sajt), so it does not run on its own |
 | `merged/marwis_gps_merged.csv` | Merged dataset: one row per MARWIS tick (5,525 rows, 98.5% georeferenced) with all 14 channels, interpolated GPS position/speed/accuracy, and QC flags |
 | `marwis_*.csv` / `marwis_*.sqlite` | Raw MARWIS session logs (long format; CSV and SQLite are exact mirrors) |
 | `Location GPS *.zip`, `gps_extracted/` | Raw phyphox GPS export (`Time (s)` is experiment time — map to UTC via `meta/time.csv` START/PAUSE anchors) |
